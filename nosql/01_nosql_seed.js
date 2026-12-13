@@ -4,7 +4,7 @@
 // ============================================================================
 // Target Engine   : MongoDB 6.x / 7.x / 8.x (mongosh)
 // Target Database : hotel_reservation_nosql
-// Parity          : Mirrors final_project/03_data.sql (12 rooms, 8 customers,
+// Parity          : Mirrors 03_data.sql (12 rooms, 8 customers,
 //                   13 bookings) using 3 document collections.
 // ============================================================================
 

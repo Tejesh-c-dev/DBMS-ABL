@@ -1,6 +1,6 @@
 -- ============================================================================
 -- Hotel Reservation Management System (DBMS ABL Assignment)
--- Simple & Presentation-Friendly Logic: 1 View, 2 Procedures, 2 Triggers
+-- Stored Logic: 1 View, 4 CRUD Stored Procedures, 3 Triggers (Insert/Update/Delete)
 -- ============================================================================
 -- Target Engine: MySQL 8.x (InnoDB, utf8mb4_unicode_ci)
 -- ============================================================================
@@ -16,10 +16,12 @@ DROP TRIGGER IF EXISTS trg_booking_rooms_bu_validate;
 DROP TRIGGER IF EXISTS trg_booking_rooms_bi_validate;
 DROP TRIGGER IF EXISTS trg_prevent_double_booking;
 DROP TRIGGER IF EXISTS trg_sync_room_status;
+DROP TRIGGER IF EXISTS trg_before_delete_booking;
 
 DROP PROCEDURE IF EXISTS sp_archive_booking;
 DROP PROCEDURE IF EXISTS sp_update_room_status;
 DROP PROCEDURE IF EXISTS sp_update_booking_status;
+DROP PROCEDURE IF EXISTS sp_delete_booking;
 DROP PROCEDURE IF EXISTS sp_allocate_booking_room;
 DROP PROCEDURE IF EXISTS sp_create_reservation;
 DROP PROCEDURE IF EXISTS sp_get_available_rooms;
@@ -88,8 +90,8 @@ BEGIN
 END$$
 
 -- ----------------------------------------------------------------------------
--- 2.2 sp_create_reservation(customer_id, room_id, check_in, check_out)
--- Books a single room after checking dates and overlapping reservations.
+-- 2.2 sp_create_reservation(customer_id, room_id, check_in, check_out) [CREATE]
+-- Books a single room after checking dates, room status, and overlaps.
 -- Example call:
 --   CALL sp_create_reservation(1, 3, '2028-03-10 14:00:00', '2028-03-12 11:00:00');
 -- ----------------------------------------------------------------------------
@@ -100,9 +102,11 @@ CREATE PROCEDURE sp_create_reservation(
     IN p_check_out   DATETIME
 )
 BEGIN
-    DECLARE v_conflicts INT DEFAULT 0;
-    DECLARE v_booking_id INT;
-    DECLARE v_price DECIMAL(10,2);
+    DECLARE v_conflicts      INT DEFAULT 0;
+    DECLARE v_booking_id     INT;
+    DECLARE v_price          DECIMAL(10,2);
+    DECLARE v_room_status    VARCHAR(20);
+    DECLARE v_customer_found INT DEFAULT 0;
 
     -- 1. Validate dates
     IF p_check_out <= p_check_in THEN
@@ -110,7 +114,34 @@ BEGIN
             SET MESSAGE_TEXT = 'Error: check_out must be after check_in.';
     END IF;
 
-    -- 2. Check if the room is already booked for overlapping dates
+    -- 2. Validate customer exists
+    SELECT COUNT(*) INTO v_customer_found
+    FROM customers
+    WHERE customer_id = p_customer_id;
+
+    IF v_customer_found = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Error: Customer not found.';
+    END IF;
+
+    -- 3. Validate room exists and is not under maintenance
+    SELECT r.current_status, rt.price_per_night
+    INTO v_room_status, v_price
+    FROM rooms r
+    INNER JOIN room_types rt ON r.type_id = rt.type_id
+    WHERE r.room_id = p_room_id;
+
+    IF v_room_status IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Error: Room not found.';
+    END IF;
+
+    IF v_room_status = 'maintenance' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Error: Room is currently under maintenance.';
+    END IF;
+
+    -- 4. Check if the room is already booked for overlapping dates
     SELECT COUNT(*) INTO v_conflicts
     FROM booking_rooms br
     INNER JOIN bookings b ON br.booking_id = b.booking_id
@@ -124,13 +155,7 @@ BEGIN
             SET MESSAGE_TEXT = 'Error: Room is already booked for those dates.';
     END IF;
 
-    -- 3. Get the room's current nightly price
-    SELECT rt.price_per_night INTO v_price
-    FROM rooms r
-    INNER JOIN room_types rt ON r.type_id = rt.type_id
-    WHERE r.room_id = p_room_id;
-
-    -- 4. Insert into bookings and booking_rooms
+    -- 5. Insert into bookings and booking_rooms
     INSERT INTO bookings (customer_id, check_in, check_out, status)
     VALUES (p_customer_id, p_check_in, p_check_out, 'booked');
 
@@ -139,12 +164,84 @@ BEGIN
     INSERT INTO booking_rooms (booking_id, room_id, booked_price_per_night)
     VALUES (v_booking_id, p_room_id, v_price);
 
-    -- 5. Return the created booking ID
+    -- 6. Return the created booking ID
     SELECT v_booking_id AS new_booking_id, 'Reservation created successfully' AS message;
 END$$
 
+-- ----------------------------------------------------------------------------
+-- 2.3 sp_update_booking_status(booking_id, new_status) [UPDATE]
+-- Updates reservation status (checked-in / checked-out / cancelled) and lets
+-- trg_sync_room_status synchronize physical room status automatically.
+-- Example call:
+--   CALL sp_update_booking_status(5, 'checked-in');
+-- ----------------------------------------------------------------------------
+CREATE PROCEDURE sp_update_booking_status(
+    IN p_booking_id INT,
+    IN p_new_status ENUM('booked', 'checked-in', 'checked-out', 'cancelled')
+)
+BEGIN
+    DECLARE v_old_status VARCHAR(20);
+
+    SELECT status INTO v_old_status
+    FROM bookings
+    WHERE booking_id = p_booking_id;
+
+    IF v_old_status IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Error: Booking not found.';
+    END IF;
+
+    IF v_old_status IN ('cancelled', 'checked-out') AND p_new_status <> v_old_status THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Error: Cannot modify a completed or cancelled booking.';
+    END IF;
+
+    UPDATE bookings
+    SET status = p_new_status
+    WHERE booking_id = p_booking_id;
+
+    SELECT
+        b.booking_id,
+        v_old_status AS previous_status,
+        b.status AS updated_status,
+        r.room_number,
+        r.current_status AS synced_room_status
+    FROM bookings b
+    LEFT JOIN booking_rooms br ON b.booking_id = br.booking_id
+    LEFT JOIN rooms r ON br.room_id = r.room_id
+    WHERE b.booking_id = p_booking_id;
+END$$
+
+-- ----------------------------------------------------------------------------
+-- 2.4 sp_delete_booking(booking_id) [DELETE]
+-- Deletes a reservation by ID (blocked for active 'checked-in' stays by
+-- trg_before_delete_booking; cascades booking_rooms automatically).
+-- Example call:
+--   CALL sp_delete_booking(14);
+-- ----------------------------------------------------------------------------
+CREATE PROCEDURE sp_delete_booking(
+    IN p_booking_id INT
+)
+BEGIN
+    DECLARE v_found INT DEFAULT 0;
+
+    SELECT COUNT(*) INTO v_found
+    FROM bookings
+    WHERE booking_id = p_booking_id;
+
+    IF v_found = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Error: Booking not found.';
+    END IF;
+
+    DELETE FROM bookings
+    WHERE booking_id = p_booking_id;
+
+    SELECT p_booking_id AS deleted_booking_id, 'Booking deleted successfully' AS message;
+END$$
+
 -- ============================================================================
--- 3. TRIGGERS (Plain SQL, Easy to Explain)
+-- 3. TRIGGERS (Insert, Update, Delete — Plain SQL, Easy to Explain)
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -214,6 +311,29 @@ BEGIN
         SET r.current_status = 'available'
         WHERE br.booking_id = NEW.booking_id
           AND r.current_status <> 'maintenance';
+    END IF;
+END$$
+
+-- ----------------------------------------------------------------------------
+-- 3.3 trg_before_delete_booking (BEFORE DELETE on bookings)
+-- Blocks deletion of active 'checked-in' bookings and releases any 'reserved'
+-- rooms back to 'available' when a 'booked' reservation is deleted.
+-- ----------------------------------------------------------------------------
+CREATE TRIGGER trg_before_delete_booking
+BEFORE DELETE ON bookings
+FOR EACH ROW
+BEGIN
+    IF OLD.status = 'checked-in' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Delete blocked: cannot delete an active checked-in booking.';
+    END IF;
+
+    IF OLD.status = 'booked' THEN
+        UPDATE rooms r
+        INNER JOIN booking_rooms br ON r.room_id = br.room_id
+        SET r.current_status = 'available'
+        WHERE br.booking_id = OLD.booking_id
+          AND r.current_status = 'reserved';
     END IF;
 END$$
 

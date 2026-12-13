@@ -1,110 +1,89 @@
-# Hotel Management System Database 
+# Hotel Reservation Management System (Simplified Presentation Version)
 
-A complete **Hotel Management System Database** project in **MySQL**, designed as part of an internship assignment — to demonstrate real-world hotel operations modeled via database design, business logic, and advanced reporting.
-
----
-
-## Project Structure
-
-| File                    | Purpose                          |
-|-------------------------|----------------------------------|
-| `schema.sql`            | Full database structure           |
-| `data.sql`              | Sample data inserts               |
-| `logic.sql`             | Triggers, Views, Procedures       |
-| `reporting_queries.sql` | Advanced reporting SQL queries    |
-| `README.md`             | Project documentation             |
-| `hotel_management_system.png`        | Visual ER Diagram                 |
+> **Target Engine:** MySQL 8.x (`InnoDB`, `utf8mb4`, `utf8mb4_unicode_ci`, `ONLY_FULL_GROUP_BY` enabled)  
+> **Database Name:** `hotel_reservation_system`  
+> **Schema Scope:** 5 Core Normalized Tables (`customers`, `room_types`, `rooms`, `bookings`, `booking_rooms`)
 
 ---
 
-## ER Diagram
+## 1. Deliverables Directory Structure
 
-![ER Diagram](hotel_management_sys_ER.png)
-
-
----
-
-## Features Implemented
-
-- Room types & seasonal pricing
-- Real-time room availability & status tracking
-- Bookings (multi-guest support)
-- Invoice & payments (auto-calculated via view)
-- Room services & billing
-- Staff activity logs
-- Customer feedback system
-- Booking history archive
-- Dynamic reporting queries for managers
+| File / Folder | Purpose |
+|---|---|
+| `01_schema.sql` | 5-table normalized DDL (`InnoDB`, `utf8mb4_unicode_ci`, PK/FK/UNIQUE/CHECK constraints) |
+| `02_logic.sql` | 1 view (`vw_customer_bill`), 4 CRUD stored procedures (`sp_get_available_rooms`, `sp_create_reservation`, `sp_update_booking_status`, `sp_delete_booking`), 3 triggers (`trg_prevent_double_booking`, `trg_sync_room_status`, `trg_before_delete_booking`) |
+| `03_data.sql` | Idempotent seed data across all 5 tables (8 customers, 4 room types, 12 rooms, 13 bookings) |
+| `04_assignment_queries.sql` | All 10 mandatory DBMS queries `Q1`–`Q10` (`vw_customer_bill`) + Bonus date-overlap availability query |
+| `05_reporting_queries.sql` | 3 core occupancy & revenue reports (Room Inventory, Monthly Summary, Pending Check-Ins) |
+| `06_crud_procedures_triggers_demo.sql` | Happy-path SQL CRUD (`INSERT`, `SELECT`, `UPDATE`, `DELETE`), Stored Procedures, and Trigger demonstrations |
+| `07_trigger_validation_tests.sql` | Negative validation tests (double-booking block, maintenance block, active-booking delete block) |
+| `docs/01_er_model_and_normalization.md` | 5-entity ER diagram, relational schema, and 1NF–BCNF normalization verification |
+| `FINAL_DBMS_ABL_REPORT.md` | Academic DBMS ABL project report aligned with the 5-table schema |
+| `nosql/01_nosql_seed.js` | MongoDB (`mongosh`) seed script (`12` rooms, `8` customers, `13` bookings) |
+| `nosql/02_nosql_crud_and_queries.js` | MongoDB CRUD & `Q1`–`Q10` + Bonus availability pipelines |
+| `DBMS-ABL-1-ABL-2-2026-27.pdf` | Official DBMS ABL-1 & ABL-2 assignment and rubric reference |
 
 ---
 
-## Core Processes Explained
+## 2. Five-Script Execution Order
 
-### Check-in / Check-out Flow
+Execute the SQL scripts in strict dependency order:
 
-- `bookings.status` tracks **check-in** and **check-out**  
-- Trigger `booking_status_update` inserts status change logs  
-- Trigger `total_bookings_update` tracks room type popularity  
-- `rooms.current_status` updated in sync with booking status
-
-### Pricing & Invoicing Flow
-
-- Base pricing from `room_types.base_price`  
-- Adjusted by `seasonal_pricing`  
-- Invoices generated per booking in `invoices`  
-- Payments logged in `payments`  
-- View `view_invoices_paid` auto-computes current balance
+1. `01_schema.sql` — Creates `hotel_reservation_system` and all 5 normalized tables.
+2. `02_logic.sql` — Creates `vw_customer_bill`, 4 CRUD stored procedures, and 3 validation/sync triggers.
+3. `03_data.sql` — Truncates tables idempotently and loads sample records.
+4. `04_assignment_queries.sql` — Executes `Q1`–`Q10` and the Bonus availability query.
+5. `05_reporting_queries.sql` — Executes Reports 1–3.
+6. `06_crud_procedures_triggers_demo.sql` — Demonstrates SQL CRUD, stored procedures, and triggers.
+7. `07_trigger_validation_tests.sql` — Demonstrates trigger/procedure error rejections (run with `--force`).
 
 ---
 
-## Reporting Queries
+## 3. Local Execution (MySQL 8.4 & MongoDB `mongosh`, Windows PowerShell)
 
-Provided in `reporting_queries.sql`:
+### 3.1 MySQL 8.4 (`127.0.0.1:3306`)
 
-Available rooms for a date range
+1. Start the manual-startup `MySQL84` Windows service (run PowerShell **as Administrator**):
 
-1️⃣ Available rooms for a date range
+```powershell
+Start-Service MySQL84
+```
 
-2️⃣ Occupancy rate per room type / per month
+2. Execute all 5 SQL scripts in strict order from the repository root (you will be prompted for your `root` password):
 
-3️⃣ Total revenue by season or date range
+```powershell
+foreach ($f in @('01_schema.sql', '02_logic.sql', '03_data.sql', '04_assignment_queries.sql', '05_reporting_queries.sql')) {
+    Write-Host "=== Running $f ==="
+    Get-Content $f -Raw | mysql -u root -p --default-character-set=utf8mb4 --table
+}
+```
 
-4️⃣ Bookings with outstanding payments
+3. Stop the service when finished to save memory:
 
-5️⃣ Top 5 customers by number of bookings or spend
+```powershell
+Stop-Service MySQL84
+```
 
-6️⃣ Staff who performed check-ins on a specific day
+### 3.2 MongoDB & `mongosh` (`127.0.0.1:27017`)
 
-7️⃣ Rooms reserved but not yet checked-in
+1. Ensure the local `MongoDB` server is running on `127.0.0.1:27017` (for example, `Start-Service MongoDB` in an Administrator PowerShell).
+2. Seed the `hotel_reservation_nosql` database and run the CRUD/aggregation pipelines using `mongosh`:
 
-8️⃣ Services used per booking (with total charges)
+```powershell
+mongosh --file nosql/01_nosql_seed.js
+mongosh --file nosql/02_nosql_crud_and_queries.js
+```
 
-9️⃣ Customers with full payments and good feedback (Top Customers)
-  
-
----
-
-##  How to Run
-
-1️⃣ Run `schema.sql` → creates tables  
-2️⃣ Run `logic.sql` → creates triggers, views, procedures  
-3️⃣ Run `data.sql` → inserts sample data  
-4️⃣ Run `reporting_queries.sql` → test reporting queries  
-
----
-
-## Tech Stack
-
-- MySQL 8.x  
-- SQL (DDL, DML, Triggers, Views, Procedures)
+> **Note (Windows 11 Smart App Control):** Official `mongod.exe` binaries on Windows are unsigned; if Windows Smart App Control blocks `mongod.exe`, either turn off Smart App Control in **Windows Security -> App & browser control -> Smart App Control settings** (cannot be re-enabled without reinstalling Windows) or point `mongosh` at a MongoDB Atlas connection string (`mongosh "<connection-string>" --file ...`).
 
 ---
 
+## 4. MySQL Workbench Instructions
 
-
-##  Notes
-
-- Comprehensive Database structure
-- Includes full ER diagram (PNG)  
-- Covers core hotel management processes  
-- All reporting queries implemented  
+1. Connect to your MySQL 8.x instance.
+2. Open and execute each script in order via **File -> Open SQL Script...** and **Execute (Lightning Bolt)**:
+   1. `01_schema.sql`
+   2. `02_logic.sql` *(uses `DELIMITER $$`; run the entire script via Lightning Bolt)*
+   3. `03_data.sql`
+   4. `04_assignment_queries.sql`
+   5. `05_reporting_queries.sql`

@@ -116,7 +116,7 @@ erDiagram
 
 ---
 
-## 10. NoSQL Companion: MongoDB (`final_project/nosql/`)
+## 10. NoSQL Companion: MongoDB (`nosql/`)
 
 - **3 `$jsonSchema`-Validated Collections:**
   - `rooms` (embeds `room_type` subdocument)
